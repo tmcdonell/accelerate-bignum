@@ -26,7 +26,7 @@ import Data.Word
 import Prelude
 
 #if UNBOXED_TUPLES
-import GHC.Prim                                                     ( plusWord2#, timesWord2# )
+import GHC.Exts
 #if WORD_SIZE_IN_BITS == 32
 import GHC.Word                                                     ( Word32(..) )
 #endif
@@ -137,8 +137,12 @@ instance Num2 Word64 where
   signed       = fromIntegral
   unsigned     = id
 #if UNBOXED_TUPLES && WORD_SIZE_IN_BITS == 64
-  addWithCarry (W64# x#) (W64# y#) = case plusWord2#  x# y# of (# hi#, lo# #) -> (W64# hi#, W64# lo#)
-  mulWithCarry (W64# x#) (W64# y#) = case timesWord2# x# y# of (# hi#, lo# #) -> (W64# hi#, W64# lo#)
+  addWithCarry (W64# x#) (W64# y#) =
+    case plusWord2#  (word64ToWord# x#) (word64ToWord# y#) of
+      (# hi#, lo# #) -> (W64# (wordToWord64# hi#), W64# (wordToWord64# lo#))
+  mulWithCarry (W64# x#) (W64# y#) =
+    case timesWord2# (word64ToWord# x#) (word64ToWord# y#) of
+      (# hi#, lo# #) -> (W64# (wordToWord64# hi#), W64# (wordToWord64# lo#))
 #else
   addWithCarry x y = (hi,lo)
     where

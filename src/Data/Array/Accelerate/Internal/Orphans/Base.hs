@@ -55,6 +55,171 @@ import Prelude                                                      ( id, fromIn
 import qualified Prelude                                            as P
 
 
+-- FromIntegral conversions
+-- ------------------------
+--
+-- Generate these instances now, so that the manual instances below can use
+-- them already.
+
+$(runQ $ do
+    let
+        lilNums = [ 32, 64 ]
+        bigNums = [ (32,64), (64,64), (32,128), (64,128), (32,192), (128,128), (256,256) ]
+
+        wordT :: Int -> Q Type
+        wordT = return . ConT . mkName . printf "Word%d"
+
+        intT :: Int -> Q Type
+        intT = return . ConT . mkName . printf "Int%d"
+
+        bigWordT :: (Int,Int) -> Q Type
+        bigWordT (hi,lo) = wordT (hi+lo)
+
+        bigIntT :: (Int,Int) -> Q Type
+        bigIntT (hi,lo) = intT (hi+lo)
+
+#if MIN_VERSION_accelerate(1,2,0)
+        thEnum :: (Int,Int) -> Q [Dec]
+        thEnum big =
+          [d|
+              instance P.Enum (Exp $(bigIntT big)) where
+                succ x   = x + 1
+                pred x   = x - 1
+                toEnum   = error "Prelude.toEnum is not supported for Accelerate types"
+                fromEnum = error "Prelude.fromEnum is not supported for Accelerate types"
+
+              instance P.Enum (Exp $(bigWordT big)) where
+                succ x   = x + 1
+                pred x   = x - 1
+                toEnum   = error "Prelude.toEnum is not supported for Accelerate types"
+                fromEnum = error "Prelude.fromEnum is not supported for Accelerate types"
+            |]
+#endif
+
+        thFromIntegral1 :: (Int,Int) -> Q [Dec]
+        thFromIntegral1 big =
+          [d|
+              -- signed/unsigned bignum conversions at same width
+              instance FromIntegral $(bigIntT big) $(bigIntT big) where
+                fromIntegral = id
+
+              instance FromIntegral $(bigWordT big) $(bigWordT big) where
+                fromIntegral = id
+
+              instance FromIntegral $(bigIntT big) $(bigWordT big) where
+                fromIntegral (I2_ hi lo) = W2_ (fromIntegral hi) lo
+
+              instance FromIntegral $(bigWordT big) $(bigIntT big) where
+                fromIntegral (W2_ hi lo) = I2_ (fromIntegral hi) lo
+
+              instance FromIntegral Int $(bigIntT big) where
+                fromIntegral x =
+#if   WORD_SIZE_IN_BITS == 32
+                    fromIntegral (fromIntegral x :: Exp Int32)
+#elif WORD_SIZE_IN_BITS == 64
+                    fromIntegral (fromIntegral x :: Exp Int64)
+#endif
+
+              instance FromIntegral Int $(bigWordT big) where
+                fromIntegral x =
+#if   WORD_SIZE_IN_BITS == 32
+                    fromIntegral (fromIntegral x :: Exp Int32)
+#elif WORD_SIZE_IN_BITS == 64
+                    fromIntegral (fromIntegral x :: Exp Int64)
+#endif
+
+              instance FromIntegral Word $(bigIntT big) where
+                fromIntegral x =
+#if   WORD_SIZE_IN_BITS == 32
+                    fromIntegral (fromIntegral x :: Exp Word32)
+#elif WORD_SIZE_IN_BITS == 64
+                    fromIntegral (fromIntegral x :: Exp Word64)
+#endif
+
+              instance FromIntegral Word $(bigWordT big) where
+                fromIntegral x =
+#if   WORD_SIZE_IN_BITS == 32
+                    fromIntegral (fromIntegral x :: Exp Word32)
+#elif WORD_SIZE_IN_BITS == 64
+                    fromIntegral (fromIntegral x :: Exp Word64)
+#endif
+            |]
+
+        thFromIntegral2 :: (Int,Int) -> Int -> Q [Dec]
+        thFromIntegral2 big little =
+          [d|
+              -- convert from primitive type to bignum type
+              instance FromIntegral $(wordT little) $(bigWordT big) where
+                fromIntegral x = W2_ 0 (fromIntegral x)
+
+              instance FromIntegral $(wordT little) $(bigIntT big) where
+                fromIntegral x = I2_ 0 (fromIntegral x)
+
+              instance FromIntegral $(intT little) $(bigWordT big) where
+                fromIntegral x@(fromIntegral -> x') =
+                  if x < 0 then W2_ maxBound x'
+                           else W2_ 0        x'
+
+              instance FromIntegral $(intT little) $(bigIntT big) where
+                fromIntegral x@(fromIntegral -> x') =
+                  if x < 0 then I2_ (-1) x'
+                           else I2_ 0    x'
+
+              -- convert from bignum type to primitive type
+              instance FromIntegral $(bigWordT big) $(wordT little) where
+                fromIntegral (W2_ _ lo) = fromIntegral lo
+
+              instance FromIntegral $(bigWordT big) $(intT little) where
+                fromIntegral (W2_ _ lo) = fromIntegral lo
+
+              instance FromIntegral $(bigIntT big) $(wordT little) where
+                fromIntegral (I2_ _ lo) = fromIntegral lo
+
+              instance FromIntegral $(bigIntT big) $(intT little) where
+                fromIntegral (I2_ _ lo) = fromIntegral lo
+            |]
+
+        thToFloating :: (Int,Int) -> Q [Dec]
+        thToFloating big@(_,b) =
+          [d|
+              instance ToFloating $(bigIntT big) Half where
+                toFloating (I2_ hi lo) =
+                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
+
+              instance ToFloating $(bigIntT big) Float where
+                toFloating (I2_ hi lo) =
+                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
+
+              instance ToFloating $(bigIntT big) Double where
+                toFloating (I2_ hi lo) =
+                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
+
+              instance ToFloating $(bigWordT big) Half where
+                toFloating (W2_ hi lo) =
+                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
+
+              instance ToFloating $(bigWordT big) Float where
+                toFloating (W2_ hi lo) =
+                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
+
+              instance ToFloating $(bigWordT big) Double where
+                toFloating (W2_ hi lo) =
+                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
+            |]
+    --
+#if MIN_VERSION_accelerate(1,2,0)
+    e1 <- sequence [ thEnum x            | x <- bigNums ]
+#else
+    e1 <- return   []
+#endif
+    d1 <- sequence [ thFromIntegral1 x   | x <- bigNums ]
+    d2 <- sequence [ thFromIntegral2 x y | x <- bigNums, y <- lilNums ]
+    d3 <- sequence [ thToFloating x      | x <- bigNums ]
+    --
+    return $ P.concat (e1 P.++ d1 P.++ d2 P.++ d3)
+ )
+
+
 -- BigWord
 -- -------
 
@@ -872,166 +1037,3 @@ matchWord128
   = Just (unsafeCoerce Refl)
   | otherwise
   = Nothing
-
-
--- FromIntegral conversions
--- ------------------------
-
-$(runQ $ do
-    let
-        lilNums = [ 32, 64 ]
-        bigNums = [ (32,64), (64,64), (32,128), (64,128), (32,192), (128,128), (256,256) ]
-
-        wordT :: Int -> Q Type
-        wordT = return . ConT . mkName . printf "Word%d"
-
-        intT :: Int -> Q Type
-        intT = return . ConT . mkName . printf "Int%d"
-
-        bigWordT :: (Int,Int) -> Q Type
-        bigWordT (hi,lo) = wordT (hi+lo)
-
-        bigIntT :: (Int,Int) -> Q Type
-        bigIntT (hi,lo) = intT (hi+lo)
-
-#if MIN_VERSION_accelerate(1,2,0)
-        thEnum :: (Int,Int) -> Q [Dec]
-        thEnum big =
-          [d|
-              instance P.Enum (Exp $(bigIntT big)) where
-                succ x   = x + 1
-                pred x   = x - 1
-                toEnum   = error "Prelude.toEnum is not supported for Accelerate types"
-                fromEnum = error "Prelude.fromEnum is not supported for Accelerate types"
-
-              instance P.Enum (Exp $(bigWordT big)) where
-                succ x   = x + 1
-                pred x   = x - 1
-                toEnum   = error "Prelude.toEnum is not supported for Accelerate types"
-                fromEnum = error "Prelude.fromEnum is not supported for Accelerate types"
-            |]
-#endif
-
-        thFromIntegral1 :: (Int,Int) -> Q [Dec]
-        thFromIntegral1 big =
-          [d|
-              -- signed/unsigned bignum conversions at same width
-              instance FromIntegral $(bigIntT big) $(bigIntT big) where
-                fromIntegral = id
-
-              instance FromIntegral $(bigWordT big) $(bigWordT big) where
-                fromIntegral = id
-
-              instance FromIntegral $(bigIntT big) $(bigWordT big) where
-                fromIntegral (I2_ hi lo) = W2_ (fromIntegral hi) lo
-
-              instance FromIntegral $(bigWordT big) $(bigIntT big) where
-                fromIntegral (W2_ hi lo) = I2_ (fromIntegral hi) lo
-
-              instance FromIntegral Int $(bigIntT big) where
-                fromIntegral x =
-#if   WORD_SIZE_IN_BITS == 32
-                    fromIntegral (fromIntegral x :: Exp Int32)
-#elif WORD_SIZE_IN_BITS == 64
-                    fromIntegral (fromIntegral x :: Exp Int64)
-#endif
-
-              instance FromIntegral Int $(bigWordT big) where
-                fromIntegral x =
-#if   WORD_SIZE_IN_BITS == 32
-                    fromIntegral (fromIntegral x :: Exp Int32)
-#elif WORD_SIZE_IN_BITS == 64
-                    fromIntegral (fromIntegral x :: Exp Int64)
-#endif
-
-              instance FromIntegral Word $(bigIntT big) where
-                fromIntegral x =
-#if   WORD_SIZE_IN_BITS == 32
-                    fromIntegral (fromIntegral x :: Exp Word32)
-#elif WORD_SIZE_IN_BITS == 64
-                    fromIntegral (fromIntegral x :: Exp Word64)
-#endif
-
-              instance FromIntegral Word $(bigWordT big) where
-                fromIntegral x =
-#if   WORD_SIZE_IN_BITS == 32
-                    fromIntegral (fromIntegral x :: Exp Word32)
-#elif WORD_SIZE_IN_BITS == 64
-                    fromIntegral (fromIntegral x :: Exp Word64)
-#endif
-            |]
-
-        thFromIntegral2 :: (Int,Int) -> Int -> Q [Dec]
-        thFromIntegral2 big little =
-          [d|
-              -- convert from primitive type to bignum type
-              instance FromIntegral $(wordT little) $(bigWordT big) where
-                fromIntegral x = W2_ 0 (fromIntegral x)
-
-              instance FromIntegral $(wordT little) $(bigIntT big) where
-                fromIntegral x = I2_ 0 (fromIntegral x)
-
-              instance FromIntegral $(intT little) $(bigWordT big) where
-                fromIntegral x@(fromIntegral -> x') =
-                  if x < 0 then W2_ maxBound x'
-                           else W2_ 0        x'
-
-              instance FromIntegral $(intT little) $(bigIntT big) where
-                fromIntegral x@(fromIntegral -> x') =
-                  if x < 0 then I2_ (-1) x'
-                           else I2_ 0    x'
-
-              -- convert from bignum type to primitive type
-              instance FromIntegral $(bigWordT big) $(wordT little) where
-                fromIntegral (W2_ _ lo) = fromIntegral lo
-
-              instance FromIntegral $(bigWordT big) $(intT little) where
-                fromIntegral (W2_ _ lo) = fromIntegral lo
-
-              instance FromIntegral $(bigIntT big) $(wordT little) where
-                fromIntegral (I2_ _ lo) = fromIntegral lo
-
-              instance FromIntegral $(bigIntT big) $(intT little) where
-                fromIntegral (I2_ _ lo) = fromIntegral lo
-            |]
-
-        thToFloating :: (Int,Int) -> Q [Dec]
-        thToFloating big@(_,b) =
-          [d|
-              instance ToFloating $(bigIntT big) Half where
-                toFloating (I2_ hi lo) =
-                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
-
-              instance ToFloating $(bigIntT big) Float where
-                toFloating (I2_ hi lo) =
-                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
-
-              instance ToFloating $(bigIntT big) Double where
-                toFloating (I2_ hi lo) =
-                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
-
-              instance ToFloating $(bigWordT big) Half where
-                toFloating (W2_ hi lo) =
-                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
-
-              instance ToFloating $(bigWordT big) Float where
-                toFloating (W2_ hi lo) =
-                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
-
-              instance ToFloating $(bigWordT big) Double where
-                toFloating (W2_ hi lo) =
-                  toFloating hi * (P.fromIntegral (maxBound :: $(wordT b)) + 1) + toFloating lo
-            |]
-    --
-#if MIN_VERSION_accelerate(1,2,0)
-    e1 <- sequence [ thEnum x            | x <- bigNums ]
-#else
-    e1 <- return   []
-#endif
-    d1 <- sequence [ thFromIntegral1 x   | x <- bigNums ]
-    d2 <- sequence [ thFromIntegral2 x y | x <- bigNums, y <- lilNums ]
-    d3 <- sequence [ thToFloating x      | x <- bigNums ]
-    --
-    return $ P.concat (e1 P.++ d1 P.++ d2 P.++ d3)
- )
-
